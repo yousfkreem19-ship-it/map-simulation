@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="ar">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>اسم الجهاز oppo — خريطة + سجل الحركة</title>
+
+  <!-- Leaflet CSS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+
+  <style>
+    body{font-family: Arial, Helvetica, sans-serif; margin:0; padding:0; direction:rtl; background:#f6f8fa}
+    .topbar{background:#0b2545;color:#fff;padding:10px 12px;display:flex;align-items:center;gap:12px}
+    .badge{background:#e53935;color:#fff;padding:6px 8px;border-radius:6px;font-weight:700}
+    .container{display:grid;grid-template-columns: 1fr 350px;gap:12px;padding:12px}
+    #map{height:78vh;border-radius:8px;box-shadow:0 2px 6px rgba(0,0,0,0.08)}
+    #timeline{background:#fff;padding:12px;border-radius:8px;border:1px solid #eee;height:78vh;overflow:auto}
+    .point{padding:8px;border-bottom:1px solid #f0f0f0}
+    .point.current{background:linear-gradient(90deg, rgba(25,118,210,0.06), transparent)}
+    .warn{background:#fffbe6;color:#000;padding:10px;margin:12px 12px 0;border-radius:8px;border:1px solid #ffd580}
+    .controls{padding:10px 12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+    button,input{padding:8px;border-radius:6px;border:1px solid #ccc;cursor:pointer}
+    .watermark{position:fixed;left:8px;bottom:8px;transform:rotate(-18deg);
+              font-size:18px;color:rgba(255,0,0,0.12);font-weight:800;pointer-events:none;z-index:9999}
+    code{background:#f5f5f5;padding:2px 6px;border-radius:4px;font-size:13px}
+  </style>
+</head>
+<body>
+
+  <div class="topbar">
+    <span cla>خريطة + سجل حركةss="<badge">مساعدة</span>
+   
+   <strong</strong>
+  </div>
+
+  <div class="warn">
+    <strong>تنبيه هام:</strong هذه صفحة مُحاكاة. لا تستخدمها لتضليل أو تتبّع أشخاص حقيقيين دون إذن. المشاركة تعني إخطار المستلم ة.
+    <div style="margin-top:6px" class="small">الجهاز: <code>oppo ipmei1</code> — IMEI: <code>864951062660914</code></div>
+  </div>
+
+  <div class="controls" style="margin:0 12px 6px 12px">
+    <button id="play">تشغيل</button>
+    <button id="pause">إيقاف</button>
+    <button id="reset">إعادة</button>
+    <label>سرعة (ms): <input id="interval" type="number" value="1200" style="width:90px" /></label>
+    <label>نصف القطر (كم): <input id="radius" type="number" value="8" style="width:70px" /></label>
+    <button id="download">تحميل JSON</button>
+  </div>
+
+  <div class="container">
+    <div id="map"></div>
+    <div id="timeline"><em>جارٍ توليد المسار... انتظر ثواني</em></div>
+  </div>
+
+  <div class="watermark">مُحاكى — SIMULATION</div>
+
+  <!-- Leaflet JS -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <script>
+    // ===== إعدادات أولية =====
+    const deviceLabel = "oppo ipmei1";
+    const deviceIMEI = "864951062660914";
+    const center = { lat: 26.8756213, lon: 31.3282810 }; // مركز الغنايم تقريباً
+
+    // عناصر DOM
+    const timelineDiv = document.getElementById('timeline');
+    const playBtn = document.getElementById('play');
+    const pauseBtn = document.getElementById('pause');
+    const resetBtn = document.getElementById('reset');
+    const intervalInput = document.getElementById('interval');
+    const radiusInput = document.getElementById('radius');
+    const downloadBtn = document.getElementById('download');
+
+    // إنشاء الخريطة
+    const map = L.map('map').setView([center.lat, center.lon], 11);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
+
+    // متغيرات المسار/المؤشر
+    let simulatedPoints = [];
+    let simIndex = 0;
+    let movingMarker = null;
+    let polyline = null;
+    let animTimer = null;
+
+    // دوال مساعدة
+    function randomPointAround(lat0, lon0, radiusKm){
+      const r = Math.sqrt(Math.random()) * radiusKm;
+      const theta = Math.random() * 2 * Math.PI;
+      const dx = r * Math.cos(theta);
+      const dy = r * Math.sin(theta);
+      const dLat = dy / 111.32;
+      const dLon = dx / (111.32 * Math.cos(lat0 * Math.PI/180));
+      return { lat: lat0 + dLat, lon: lon0 + dLon };
+    }
+
+    function generateSimulatedWeek(startDate, stepHours, radiusKm){
+      const pts = [];
+      const totalHours = 7 * 24;
+      const steps = Math.ceil(totalHours / stepHours) + 1;
+      for(let i=0;i<steps;i++){
+        const when = new Date(startDate.getTime() + i * stepHours * 3600 * 1000);
+        const p = randomPointAround(center.lat, center.lon, radiusKm);
+        pts.push({lat: p.lat, lon: p.lon, when});
+      }
+      return pts;
+    }
+
+    function renderMapAndTimeline(){
+      // مسح القديم
+      if(polyline){ map.removeLayer(polyline); polyline = null; }
+      if(movingMarker){ map.removeLayer(movingMarker); movingMarker = null; }
+      // نقاط polyline
+      const latlngs = simulatedPoints.map(p => [p.lat, p.lon]);
+      polyline = L.polyline(latlngs, {color:'#1976d2', weight:2}).addTo(map);
+      // دوائر صغيرة لكل نقطة
+      simulatedPoints.forEach(p => L.circleMarker([p.lat, p.lon], {radius:4, color:'#555'}).addTo(map));
+      // الماركر المتحرك
+      movingMarker = L.marker([simulatedPoints[0].lat, simulatedPoints[0].lon]).addTo(map)
+        .bindPopup(generatePopup(simulatedPoints[0],0));
+      map.fitBounds(polyline.getBounds().pad(0.2));
+      renderTimeline();
+    }
+
+    function generatePopup(p, idx){
+      return `<b>نقطة ${idx+1}</b><br>الوقت: ${p.when.toLocaleString('ar-EG',{hour12:false})}<br>إحداثيات: ${p.lat.toFixed(6)}, ${p.lon.toFixed(6)}<br><small>جهاز: ${deviceLabel} — IMEI: ${deviceIMEI}</small>`;
+    }
+
+    function renderTimeline(){
+      timelineDiv.innerHTML = '<h4 style="margin:0 0 8px 0">سجل الحركة (أسبوع محاكى)</h4>';
+      simulatedPoints.forEach((p,i)=>{
+        const d = document.createElement('div');
+        d.className = 'point' + (i===simIndex ? ' current' : '');
+        d.style.padding = '8px';
+        d.style.borderBottom = '1px solid #f0f0f0';
+        d.innerHTML = `<strong>نقطة ${i+1}</strong><br><span style="color:#555">${p.when.toLocaleString('ar-EG',{hour12:false})} — ${p.lat.toFixed(6)}, ${p.lon.toFixed(6)}</span>`;
+        timelineDiv.appendChild(d);
+      });
+    }
+
+    // تشغيل التحريك خطوة بخطوة
+    function play(){
+      if(animTimer) return;
+      const intervalMs = parseInt(intervalInput.value) || 1200;
+      animTimer = setInterval(()=>{
+        if(simIndex < simulatedPoints.length - 1){
+          simIndex++;
+          const p = simulatedPoints[simIndex];
+          movingMarker.setLatLng([p.lat, p.lon]).setPopupContent(generatePopup(p, simIndex));
+          renderTimeline();
+          // scroll timeline to current
+          const elems = timelineDiv.querySelectorAll('.point');
+          if(elems[simIndex]) elems[simIndex].scrollIntoView({behavior:'smooth', block:'center'});
+        } else {
+          pause();
+        }
+      }, intervalMs);
+    }
+
+    function pause(){
+      if(animTimer){ clearInterval(animTimer); animTimer = null; }
+    }
+
+    function reset(){
+      pause();
+      simIndex = 0;
+      if(simulatedPoints.length){
+        movingMarker.setLatLng([simulatedPoints[0].lat, simulatedPoints[0].lon]).setPopupContent(generatePopup(simulatedPoints[0],0));
+        renderTimeline();
+      }
+    }
+
+    // تحميل JSON
+    downloadBtn.addEventListener('click', ()=>{
+      const data = simulatedPoints.map(p => ({lat:p.lat, lon:p.lon, when:p.when.toISOString()}));
+      const blob = new Blob([JSON.stringify({device:deviceLabel, imei:deviceIMEI, path:data}, null, 2)], {type:'application/json'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href = url; a.download = 'simulated-week.json';
+      a.click(); URL.revokeObjectURL(url);
+    });
+
+    // أزرار UI
+    playBtn.addEventListener('click', ()=> { play(); });
+    pauseBtn.addEventListener('click', ()=> { pause(); });
+    resetBtn.addEventListener('click', ()=> { reset(); });
+
+    // تهيئة المسار والرسوم
+    function init(){
+      const radiusKm = parseFloat(radiusInput.value) || 8;
+      // نستخدم خطوة 12 ساعة بين النقاط (قابلة للتعديل لاحقاً)
+      simulatedPoints = generateSimulatedWeek(new Date(), 12, radiusKm);
+      simIndex = 0;
+      renderMapAndTimeline();
+    }
+
+    // تشغيل البداية
+    init();
+
+    // لو غيرت نصف القطر نعيد التوليد
+    radiusInput.addEventListener('change', ()=> { init(); });
+
+    // Troubleshooting quick hint in console
+    console.log("إذا الخريطة فاضية: تأكد إن جهازك متصل بالإنترنت، أو افتح الملف عبر Live Server في VS Code.");
+
+  </script>
+</body>
+</html>
